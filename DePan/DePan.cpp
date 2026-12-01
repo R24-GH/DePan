@@ -25,8 +25,8 @@
 #include <cmath>
 #include <cstdlib>
 #include <fftw3.h>
-#include <vapoursynth/VapourSynth.h>
-#include <vapoursynth/VSHelper.h>
+#include <vapoursynth/VapourSynth4.h>
+#include <vapoursynth/VSHelper4.h>
 
 static const float MOTION_UNKNOWN = 9999.f;
 static const float MOTION_BAD = 0.f;
@@ -36,7 +36,7 @@ static const float PI = 3.14159265358979323846f;
 // DePanEstimate
 
 struct DePanEstimateData {
-    VSNodeRef * node;
+    VSNode * node;
     const VSVideoInfo * vi;
     int range, winx, winy, wLeft, wTop, dxMax, dyMax;
     float trustLimit, zoomMax, stab, pixAspect;
@@ -273,13 +273,13 @@ static void getMotionVector(float * VS_RESTRICT correl, const int n, const int f
 }
 
 template<typename T>
-static void estimate(const VSFrameRef ** src, VSFrameRef * dst, const int n, DePanEstimateData * VS_RESTRICT d, const VSAPI * vsapi) {
+static void estimate(const VSFrame ** src, VSFrame * dst, const int n, DePanEstimateData * VS_RESTRICT d, const VSAPI * vsapi) {
     const int width = vsapi->getFrameWidth(dst, 0);
     const int height = vsapi->getFrameHeight(dst, 0);
     const int stride = vsapi->getStride(dst, 0) / sizeof(T);
 
     int err;
-    int field = int64ToIntS(vsapi->propGetInt(vsapi->getFramePropsRO(dst), "_Field", 0, &err));
+    int field = static_cast<int>(vsapi->mapGetInt(vsapi->getFramePropertiesRO(dst), "_Field", 0, &err));
     if (err)
         field = -1;
 
@@ -425,19 +425,15 @@ static void estimate(const VSFrameRef ** src, VSFrameRef * dst, const int n, DeP
     }
 
     // So, now we got all needed global motion info
-    VSMap * props = vsapi->getFramePropsRW(dst);
-    vsapi->propSetFloat(props, "DePanEstimateDx", d->motionx[n], paReplace);
-    vsapi->propSetFloat(props, "DePanEstimateDy", d->motiony[n], paReplace);
-    vsapi->propSetFloat(props, "DePanEstimateZoom", d->motionZoom[n], paReplace);
+    VSMap * props = vsapi->getFramePropertiesRW(dst);
+    vsapi->mapSetFloat(props, "DePanEstimateDx", d->motionx[n], maReplace);
+    vsapi->mapSetFloat(props, "DePanEstimateDy", d->motiony[n], maReplace);
+    vsapi->mapSetFloat(props, "DePanEstimateZoom", d->motionZoom[n], maReplace);
 }
 
-static void VS_CC estimateInit(VSMap *in, VSMap *out, void **instanceData, VSNode *node, VSCore *core, const VSAPI *vsapi) {
-    DePanEstimateData * d = static_cast<DePanEstimateData *>(*instanceData);
-    vsapi->setVideoInfo(d->vi, 1, node);
-}
 
-static const VSFrameRef *VS_CC estimateGetFrame(int n, int activationReason, void **instanceData, void **frameData, VSFrameContext *frameCtx, VSCore *core, const VSAPI *vsapi) {
-    DePanEstimateData * d = static_cast<DePanEstimateData *>(*instanceData);
+static const VSFrame *VS_CC estimateGetFrame(int n, int activationReason, void *instanceData, void **frameData, VSFrameContext *frameCtx, VSCore *core, const VSAPI *vsapi) {
+    DePanEstimateData * d = static_cast<DePanEstimateData *>(instanceData);
 
     if (activationReason == arInitial) {
         for (int i = std::max(n - d->range - 2, 0); i <= std::min(n + d->range + 1, d->vi->numFrames - 1); i++)
@@ -455,13 +451,13 @@ static const VSFrameRef *VS_CC estimateGetFrame(int n, int activationReason, voi
                 d->fftCacheListComp2[i] = -1;
         }
 
-        const VSFrameRef ** src = new const VSFrameRef *[d->fftCacheCapacity];
+        const VSFrame ** src = new const VSFrame *[d->fftCacheCapacity];
         for (int i = n - d->range - 2; i <= n + d->range + 1; i++)
             src[i - n + d->range + 2] = vsapi->getFrameFilter(std::min(std::max(i, 0), d->vi->numFrames - 1), d->node, frameCtx);
-        VSFrameRef * dst = vsapi->copyFrame(src[d->range + 2], core);
+        VSFrame * dst = vsapi->copyFrame(src[d->range + 2], core);
 
-        if (d->vi->format->sampleType == stInteger) {
-            if (d->vi->format->bitsPerSample == 8)
+        if (d->vi->format.sampleType == stInteger) {
+            if (d->vi->format.bitsPerSample == 8)
                 estimate<uint8_t>(src, dst, n, d, vsapi);
             else
                 estimate<uint16_t>(src, dst, n, d, vsapi);
@@ -489,11 +485,11 @@ static void VS_CC estimateFree(void *instanceData, VSCore *core, const VSAPI *vs
     delete[] d->fftCacheListComp2;
 
     for (int i = 0; i < d->fftCacheCapacity; i++) {
-        vs_aligned_free(d->fftCache[i]);
-        vs_aligned_free(d->fftCacheComp[i]);
+        vsh::vsh_aligned_free(d->fftCache[i]);
+        vsh::vsh_aligned_free(d->fftCacheComp[i]);
         if (d->zoomMax != 1.f){
-            vs_aligned_free(d->fftCache2[i]);
-            vs_aligned_free(d->fftCacheComp2[i]);
+            vsh::vsh_aligned_free(d->fftCache2[i]);
+            vsh::vsh_aligned_free(d->fftCacheComp2[i]);
         }
     }
 
@@ -502,9 +498,9 @@ static void VS_CC estimateFree(void *instanceData, VSCore *core, const VSAPI *vs
     delete[] d->fftCacheComp;
     delete[] d->fftCacheComp2;
 
-    vs_aligned_free(d->correl);
+    vsh::vsh_aligned_free(d->correl);
     if (d->zoomMax != 1.f)
-        vs_aligned_free(d->correl2);
+        vsh::vsh_aligned_free(d->correl2);
 
     fftwf_destroy_plan(d->plan);
     fftwf_destroy_plan(d->planInv);
@@ -521,80 +517,80 @@ static void VS_CC estimateCreate(const VSMap *in, VSMap *out, void *userData, VS
     DePanEstimateData d;
     int err;
 
-    d.range = int64ToIntS(vsapi->propGetInt(in, "range", 0, &err));
+    d.range = static_cast<int>(vsapi->mapGetInt(in, "range", 0, &err));
 
-    d.trustLimit = static_cast<float>(vsapi->propGetFloat(in, "trust", 0, &err));
+    d.trustLimit = static_cast<float>(vsapi->mapGetFloat(in, "trust", 0, &err));
     if (err)
         d.trustLimit = 4.f;
 
-    d.wLeft = int64ToIntS(vsapi->propGetInt(in, "wleft", 0, &err));
+    d.wLeft = static_cast<int>(vsapi->mapGetInt(in, "wleft", 0, &err));
     if (err)
         d.wLeft = -1;
 
     const int wLeft0 = d.wLeft;
     d.wLeft = std::max(d.wLeft, 0);
 
-    d.wTop = int64ToIntS(vsapi->propGetInt(in, "wtop", 0, &err));
+    d.wTop = static_cast<int>(vsapi->mapGetInt(in, "wtop", 0, &err));
     if (err)
         d.wTop = -1;
 
     const int wTop0 = d.wTop;
     d.wTop = std::max(d.wTop, 0);
 
-    d.zoomMax = static_cast<float>(vsapi->propGetFloat(in, "zoommax", 0, &err));
+    d.zoomMax = static_cast<float>(vsapi->mapGetFloat(in, "zoommax", 0, &err));
     if (err)
         d.zoomMax = 1.f;
 
-    d.stab = static_cast<float>(vsapi->propGetFloat(in, "stab", 0, &err));
+    d.stab = static_cast<float>(vsapi->mapGetFloat(in, "stab", 0, &err));
     if (err)
         d.stab = 1.f;
 
-    d.pixAspect = static_cast<float>(vsapi->propGetFloat(in, "pixaspect", 0, &err));
+    d.pixAspect = static_cast<float>(vsapi->mapGetFloat(in, "pixaspect", 0, &err));
     if (err)
         d.pixAspect = 1.f;
 
     if (d.range < 0) {
-        vsapi->setError(out, "DePanEstimate: range must be greater than or equal to 0");
+        vsapi->mapSetError(out, "DePanEstimate: range must be greater than or equal to 0");
         return;
     }
 
     if (d.trustLimit < 0.f || d.trustLimit > 100.f) {
-        vsapi->setError(out, "DePanEstimate: trust must be between 0.0 and 100.0 (inclusive)");
+        vsapi->mapSetError(out, "DePanEstimate: trust must be between 0.0 and 100.0 (inclusive)");
         return;
     }
 
-    d.node = vsapi->propGetNode(in, "clip", 0, nullptr);
+    d.node = vsapi->mapGetNode(in, "clip", 0, nullptr);
     d.vi = vsapi->getVideoInfo(d.node);
 
-    if (!isConstantFormat(d.vi) || (d.vi->format->sampleType == stInteger && d.vi->format->bitsPerSample > 16) ||
-        (d.vi->format->sampleType == stFloat && d.vi->format->bitsPerSample != 32)) {
-        vsapi->setError(out, "DePanEstimate: only constant format 8-16 bits integer and 32 bits float input supported");
+    if (!vsh::isConstantVideoFormat(d.vi) || (d.vi->format.sampleType == stInteger && d.vi->format.bitsPerSample > 16) ||
+        (d.vi->format.sampleType == stFloat && d.vi->format.bitsPerSample != 32)) {
+        vsapi->mapSetError(out, "DePanEstimate: only constant format 8-16 bits integer and 32 bits float input supported");
         vsapi->freeNode(d.node);
         return;
     }
 
-    if (d.vi->format->colorFamily == cmRGB) {
-        vsapi->setError(out, "DePanEstimate: RGB color family is not supported");
+    if (d.vi->format.colorFamily == cfRGB) {
+        vsapi->mapSetError(out, "DePanEstimate: RGB color family is not supported");
         vsapi->freeNode(d.node);
         return;
     }
 
-    d.winx = int64ToIntS(vsapi->propGetInt(in, "winx", 0, &err));
+    d.winx = static_cast<int>(vsapi->mapGetInt(in, "winx", 0, &err));
     if (err)
         d.winx = 1 << static_cast<int>(std::log2(d.vi->width - d.wLeft));
 
-    d.winy = int64ToIntS(vsapi->propGetInt(in, "winy", 0, &err));
+    d.winy = static_cast<int>(vsapi->mapGetInt(in, "winy", 0, &err));
     if (err)
         d.winy = 1 << static_cast<int>(std::log2(d.vi->height - d.wTop));
 
     if (d.winx < 1 || d.winx > d.vi->width - d.wLeft) {
-        vsapi->setError(out, "DePanEstimate: winx must be greater than or equal to 1 and less than or equal to width-wleft");
+        vsapi->mapSetError(out, "DePanEstimate: winx must be greater than or equal to 1 and less than or equal to width-wleft");
         vsapi->freeNode(d.node);
         return;
     }
 
     if (d.winy < 1 || d.winy > d.vi->height - d.wTop) {
-        vsapi->setError(out, "DePanEstimate: winy must be greater than or equal to 1 and less than or equal to height-wtop");
+        vsapi->mapSetError(out, "DePanEstimate: winy must be greater than or equal to 1 and less than or equal to height-wtop");
         vsapi->freeNode(d.node);
         return;
     }
@@ -612,22 +608,22 @@ static void VS_CC estimateCreate(const VSMap *in, VSMap *out, void *userData, VS
     if (wTop0 < 0)
         d.wTop = (d.vi->height - d.winy) / 2;
 
-    d.dxMax = int64ToIntS(vsapi->propGetInt(in, "dxmax", 0, &err));
+    d.dxMax = static_cast<int>(vsapi->mapGetInt(in, "dxmax", 0, &err));
     if (err)
         d.dxMax = d.winx / 4;
 
-    d.dyMax = int64ToIntS(vsapi->propGetInt(in, "dymax", 0, &err));
+    d.dyMax = static_cast<int>(vsapi->mapGetInt(in, "dymax", 0, &err));
     if (err)
         d.dyMax = d.winy / 4;
 
     if (d.dxMax < 0 || d.dxMax >= d.winx / 2) {
-        vsapi->setError(out, "DePanEstimate: dxmax must be greater than or equal to 0 and less than winx/2");
+        vsapi->mapSetError(out, "DePanEstimate: dxmax must be greater than or equal to 0 and less than winx/2");
         vsapi->freeNode(d.node);
         return;
     }
 
     if (d.dyMax < 0 || d.dyMax >= d.winy / 2) {
-        vsapi->setError(out, "DePanEstimate: dymax must be greater than or equal to 0 and less than winy/2");
+        vsapi->mapSetError(out, "DePanEstimate: dymax must be greater than or equal to 0 and less than winy/2");
         vsapi->freeNode(d.node);
         return;
     }
@@ -659,19 +655,19 @@ static void VS_CC estimateCreate(const VSMap *in, VSMap *out, void *userData, VS
     d.fftCacheComp2 = new fftwf_complex *[d.fftCacheCapacity];
 
     for (int i = 0; i < d.fftCacheCapacity; i++) {
-        d.fftCache[i] = vs_aligned_malloc<fftwf_complex>(fftSize * sizeof(fftwf_complex), 32);
-        d.fftCacheComp[i] = vs_aligned_malloc<fftwf_complex>(fftSize * sizeof(fftwf_complex), 32);
+        d.fftCache[i] = vsh::vsh_aligned_malloc<fftwf_complex>(fftSize * sizeof(fftwf_complex), 32);
+        d.fftCacheComp[i] = vsh::vsh_aligned_malloc<fftwf_complex>(fftSize * sizeof(fftwf_complex), 32);
         if (!d.fftCache[i] || !d.fftCacheComp[i]) {
-            vsapi->setError(out, "DePanEstimate: malloc failure (fftCache/fftCacheComp)");
+            vsapi->mapSetError(out, "DePanEstimate: malloc failure (fftCache/fftCacheComp)");
             vsapi->freeNode(d.node);
             return;
         }
 
         if (d.zoomMax != 1.f) {
-            d.fftCache2[i] = vs_aligned_malloc<fftwf_complex>(fftSize * sizeof(fftwf_complex), 32); // right window if zoom
-            d.fftCacheComp2[i] = vs_aligned_malloc<fftwf_complex>(fftSize * sizeof(fftwf_complex), 32); // right window if zoom
+            d.fftCache2[i] = vsh::vsh_aligned_malloc<fftwf_complex>(fftSize * sizeof(fftwf_complex), 32); // right window if zoom
+            d.fftCacheComp2[i] = vsh::vsh_aligned_malloc<fftwf_complex>(fftSize * sizeof(fftwf_complex), 32); // right window if zoom
             if (!d.fftCache2[i] || !d.fftCacheComp2[i]) {
-                vsapi->setError(out, "DePanEstimate: malloc failure (fftCache2/fftCacheComp2)");
+                vsapi->mapSetError(out, "DePanEstimate: malloc failure (fftCache2/fftCacheComp2)");
                 vsapi->freeNode(d.node);
                 return;
             }
@@ -679,18 +675,18 @@ static void VS_CC estimateCreate(const VSMap *in, VSMap *out, void *userData, VS
     }
 
     // memory for correlation matrice
-    d.correl = vs_aligned_malloc<fftwf_complex>(fftSize * sizeof(fftwf_complex), 32);
+    d.correl = vsh::vsh_aligned_malloc<fftwf_complex>(fftSize * sizeof(fftwf_complex), 32);
     if (!d.correl) {
-        vsapi->setError(out, "DePanEstimate: malloc failure (correl)");
+        vsapi->mapSetError(out, "DePanEstimate: malloc failure (correl)");
         vsapi->freeNode(d.node);
         return;
     }
     d.realCorrel = reinterpret_cast<float *>(d.correl); // for inplace transform
 
     if (d.zoomMax != 1.f) {
-        d.correl2 = vs_aligned_malloc<fftwf_complex>(fftSize * sizeof(fftwf_complex), 32);
+        d.correl2 = vsh::vsh_aligned_malloc<fftwf_complex>(fftSize * sizeof(fftwf_complex), 32);
         if (!d.correl2) {
-            vsapi->setError(out, "DePanEstimate: malloc failure (correl2)");
+            vsapi->mapSetError(out, "DePanEstimate: malloc failure (correl2)");
             vsapi->freeNode(d.node);
             return;
         }
@@ -715,14 +711,15 @@ static void VS_CC estimateCreate(const VSMap *in, VSMap *out, void *userData, VS
 
     DePanEstimateData * data = new DePanEstimateData(d);
 
-    vsapi->createFilter(in, out, "DePanEstimate", estimateInit, estimateGetFrame, estimateFree, fmSerial, 0, data, core);
+    VSFilterDependency deps[] = {{d.node, rpGeneral}};
+    vsapi->createVideoFilter(out, "DePanEstimate", d.vi, estimateGetFrame, estimateFree, fmUnordered, deps, 1, data, core);
 }
 
 //////////////////////////////////////////
 // DePan
 
 struct DePanData {
-    VSNodeRef * node, * data;
+    VSNode * node, * data;
     const VSVideoInfo * vi;
     float offset, pixAspect;
     int mirror, blur;
@@ -801,7 +798,7 @@ static void sumTransform(const Transform * ta, const Transform * tb, Transform *
 }
 
 template<typename T>
-static void compensate(const VSFrameRef * src, VSFrameRef * dst, const int plane, const Transform * tr, int * VS_RESTRICT work2Width1030, const DePanData * d, const VSAPI * vsapi) {
+static void compensate(const VSFrame * src, VSFrame * dst, const int plane, const Transform * tr, int * VS_RESTRICT work2Width1030, const DePanData * d, const VSAPI * vsapi) {
     const int width = vsapi->getFrameWidth(src, plane);
     const int height = vsapi->getFrameHeight(src, plane);
     const int stride = vsapi->getStride(src, plane) / sizeof(T);
@@ -1084,13 +1081,9 @@ static void compensate(const VSFrameRef * src, VSFrameRef * dst, const int plane
     }
 }
 
-static void VS_CC depanInit(VSMap *in, VSMap *out, void **instanceData, VSNode *node, VSCore *core, const VSAPI *vsapi) {
-    DePanData * d = static_cast<DePanData *>(*instanceData);
-    vsapi->setVideoInfo(d->vi, 1, node);
-}
 
-static const VSFrameRef *VS_CC depanGetFrame(int n, int activationReason, void **instanceData, void **frameData, VSFrameContext *frameCtx, VSCore *core, const VSAPI *vsapi) {
-    const DePanData * d = static_cast<const DePanData *>(*instanceData);
+static const VSFrame *VS_CC depanGetFrame(int n, int activationReason, void *instanceData, void **frameData, VSFrameContext *frameCtx, VSCore *core, const VSAPI *vsapi) {
+    const DePanData * d = static_cast<const DePanData *>(instanceData);
     const int nSrc = n - d->intOffset;
 
     if (activationReason == arInitial) {
@@ -1112,19 +1105,19 @@ static const VSFrameRef *VS_CC depanGetFrame(int n, int activationReason, void *
         if (nSrc < 0 || nSrc >= d->vi->numFrames) // no frames before 0 or after last
             return vsapi->getFrameFilter(n, d->node, frameCtx); // return current source frame
 
-        int * work2Width1030 = vs_aligned_malloc<int>((d->vi->width * 2 + 1030) * sizeof(int), 32);
+        int * work2Width1030 = vsh::vsh_aligned_malloc<int>((d->vi->width * 2 + 1030) * sizeof(int), 32);
         if (!work2Width1030) {
             vsapi->setFilterError("DePan: malloc failure (work2Width1030)", frameCtx);
             return nullptr;
         }
 
-        const VSFrameRef * src = vsapi->getFrameFilter(nSrc, d->node, frameCtx);
-        const VSFrameRef * fr[] = { d->process[0] ? nullptr : src, d->process[1] ? nullptr : src, d->process[2] ? nullptr : src };
+        const VSFrame * src = vsapi->getFrameFilter(nSrc, d->node, frameCtx);
+        const VSFrame * fr[] = { d->process[0] ? nullptr : src, d->process[1] ? nullptr : src, d->process[2] ? nullptr : src };
         const int pl[] = { 0, 1, 2 };
-        VSFrameRef * dst = vsapi->newVideoFrame2(d->vi->format, d->vi->width, d->vi->height, fr, pl, src, core);
+        VSFrame * dst = vsapi->newVideoFrame2(&d->vi->format, d->vi->width, d->vi->height, fr, pl, src, core);
 
         int err, numFields;
-        int field = int64ToIntS(vsapi->propGetInt(vsapi->getFramePropsRO(src), "_Field", 0, &err));
+        int field = static_cast<int>(vsapi->mapGetInt(vsapi->getFramePropertiesRO(src), "_Field", 0, &err));
         if (err) {
             field = -1;
             numFields = 1;
@@ -1144,13 +1137,13 @@ static const VSFrameRef *VS_CC depanGetFrame(int n, int activationReason, void *
             const float fractureOffset = d->offset + 1.f - d->intOffset; // 0 < f <= 1
 
             for (int i = n; i > nSrc; i--) {
-                const VSFrameRef * data = vsapi->getFrameFilter(i, d->data, frameCtx);
-                const VSMap * props = vsapi->getFramePropsRO(data);
+                const VSFrame * data = vsapi->getFrameFilter(i, d->data, frameCtx);
+                const VSMap * props = vsapi->getFramePropertiesRO(data);
 
                 int errX, errY, errZoom;
-                const float motionx = static_cast<float>(vsapi->propGetFloat(props, "DePanEstimateDx", 0, &errX));
-                const float motiony = static_cast<float>(vsapi->propGetFloat(props, "DePanEstimateDy", 0, &errY));
-                const float motionZoom = static_cast<float>(vsapi->propGetFloat(props, "DePanEstimateZoom", 0, &errZoom));
+                const float motionx = static_cast<float>(vsapi->mapGetFloat(props, "DePanEstimateDx", 0, &errX));
+                const float motiony = static_cast<float>(vsapi->mapGetFloat(props, "DePanEstimateDy", 0, &errY));
+                const float motionZoom = static_cast<float>(vsapi->mapGetFloat(props, "DePanEstimateZoom", 0, &errZoom));
                 if (errX || errY || errZoom) {
                     vsapi->setFilterError("DePan: data clip is not good DePanEstimate clip", frameCtx);
                     vsapi->freeFrame(src);
@@ -1178,21 +1171,21 @@ static const VSFrameRef *VS_CC depanGetFrame(int n, int activationReason, void *
             // summary motion from summary transform
             transform2Motion(&trSum, true, d->xCenter, d->yCenter, d->pixAspect / numFields, &dxSum, &dySum, &rotationSum, &zoomSum);
 
-            VSMap * props = vsapi->getFramePropsRW(dst);
-            vsapi->propSetFloat(props, "DePanDx", dxSum, paReplace);
-            vsapi->propSetFloat(props, "DePanDy", dySum, paReplace);
-            vsapi->propSetFloat(props, "DePanZoom", zoomSum, paReplace);
+            VSMap * props = vsapi->getFramePropertiesRW(dst);
+            vsapi->mapSetFloat(props, "DePanDx", dxSum, maReplace);
+            vsapi->mapSetFloat(props, "DePanDy", dySum, maReplace);
+            vsapi->mapSetFloat(props, "DePanZoom", zoomSum, maReplace);
         } else { // BACKWARD compensation from some next frame
             const float fractureOffset = d->offset - 1.f - d->intOffset; // -1 <= f < 0
 
             for (int i = n + 1; i <= nSrc; i++) {
-                const VSFrameRef * data = vsapi->getFrameFilter(i, d->data, frameCtx);
-                const VSMap * props = vsapi->getFramePropsRO(data);
+                const VSFrame * data = vsapi->getFrameFilter(i, d->data, frameCtx);
+                const VSMap * props = vsapi->getFramePropertiesRO(data);
 
                 int errX, errY, errZoom;
-                const float motionx = static_cast<float>(vsapi->propGetFloat(props, "DePanEstimateDx", 0, &errX));
-                const float motiony = static_cast<float>(vsapi->propGetFloat(props, "DePanEstimateDy", 0, &errY));
-                const float motionZoom = static_cast<float>(vsapi->propGetFloat(props, "DePanEstimateZoom", 0, &errZoom));
+                const float motionx = static_cast<float>(vsapi->mapGetFloat(props, "DePanEstimateDx", 0, &errX));
+                const float motiony = static_cast<float>(vsapi->mapGetFloat(props, "DePanEstimateDy", 0, &errY));
+                const float motionZoom = static_cast<float>(vsapi->mapGetFloat(props, "DePanEstimateZoom", 0, &errZoom));
                 if (errX || errY || errZoom) {
                     vsapi->setFilterError("DePan: data clip is not good DePanEstimate clip", frameCtx);
                     vsapi->freeFrame(src);
@@ -1220,22 +1213,22 @@ static const VSFrameRef *VS_CC depanGetFrame(int n, int activationReason, void *
             // summary motion from summary transform
             transform2Motion(&trSum, false, d->xCenter, d->yCenter, d->pixAspect / numFields, &dxSum, &dySum, &rotationSum, &zoomSum);
 
-            VSMap * props = vsapi->getFramePropsRW(dst);
-            vsapi->propSetFloat(props, "DePanDx", dxSum, paReplace);
-            vsapi->propSetFloat(props, "DePanDy", dySum, paReplace);
-            vsapi->propSetFloat(props, "DePanZoom", zoomSum, paReplace);
+            VSMap * props = vsapi->getFramePropertiesRW(dst);
+            vsapi->mapSetFloat(props, "DePanDx", dxSum, maReplace);
+            vsapi->mapSetFloat(props, "DePanDy", dySum, maReplace);
+            vsapi->mapSetFloat(props, "DePanZoom", zoomSum, maReplace);
         }
 
         // scale transform for UV
-        trSumUV.dxc = trSum.dxc / (1 << d->vi->format->subSamplingW);
+        trSumUV.dxc = trSum.dxc / (1 << d->vi->format.subSamplingW);
         trSumUV.dxx = trSum.dxx;
         trSumUV.dxy = trSum.dxy;
-        trSumUV.dyc = trSum.dyc / (1 << d->vi->format->subSamplingH);
+        trSumUV.dyc = trSum.dyc / (1 << d->vi->format.subSamplingH);
         trSumUV.dyx = trSum.dyx;
         trSumUV.dyy = trSum.dyy;
 
-        if (d->vi->format->bitsPerSample == 8) {
-            for (int plane = 0; plane < d->vi->format->numPlanes; plane++) {
+        if (d->vi->format.bitsPerSample == 8) {
+            for (int plane = 0; plane < d->vi->format.numPlanes; plane++) {
                 if (d->process[plane]) {
                     if (plane == 0)
                         compensate<uint8_t>(src, dst, plane, &trSum, work2Width1030, d, vsapi);
@@ -1244,7 +1237,7 @@ static const VSFrameRef *VS_CC depanGetFrame(int n, int activationReason, void *
                 }
             }
         } else {
-            for (int plane = 0; plane < d->vi->format->numPlanes; plane++) {
+            for (int plane = 0; plane < d->vi->format.numPlanes; plane++) {
                 if (d->process[plane]) {
                     if (plane == 0)
                         compensate<uint16_t>(src, dst, plane, &trSum, work2Width1030, d, vsapi);
@@ -1254,7 +1247,7 @@ static const VSFrameRef *VS_CC depanGetFrame(int n, int activationReason, void *
             }
         }
 
-        vs_aligned_free(work2Width1030);
+        vsh::vsh_aligned_free(work2Width1030);
         vsapi->freeFrame(src);
         return dst;
     }
@@ -1275,55 +1268,55 @@ static void VS_CC depanCreate(const VSMap *in, VSMap *out, void *userData, VSCor
     DePanData d;
     int err;
 
-    d.offset = static_cast<float>(vsapi->propGetFloat(in, "offset", 0, &err));
+    d.offset = static_cast<float>(vsapi->mapGetFloat(in, "offset", 0, &err));
 
-    d.pixAspect = static_cast<float>(vsapi->propGetFloat(in, "pixaspect", 0, &err));
+    d.pixAspect = static_cast<float>(vsapi->mapGetFloat(in, "pixaspect", 0, &err));
     if (err)
         d.pixAspect = 1.f;
 
-    d.matchFields = !!vsapi->propGetInt(in, "matchfields", 0, &err);
+    d.matchFields = !!vsapi->mapGetInt(in, "matchfields", 0, &err);
     if (err)
         d.matchFields = true;
 
-    d.mirror = int64ToIntS(vsapi->propGetInt(in, "mirror", 0, &err));
+    d.mirror = static_cast<int>(vsapi->mapGetInt(in, "mirror", 0, &err));
 
-    d.blur = int64ToIntS(vsapi->propGetInt(in, "blur", 0, &err));
+    d.blur = static_cast<int>(vsapi->mapGetInt(in, "blur", 0, &err));
 
     if (d.offset < -10.f || d.offset > 10.f) {
-        vsapi->setError(out, "DePan: offset must be between -10.0 and 10.0 (inclusive)");
+        vsapi->mapSetError(out, "DePan: offset must be between -10.0 and 10.0 (inclusive)");
         return;
     }
 
     if (d.mirror < 0 || d.mirror > 15) {
-        vsapi->setError(out, "DePan: mirror must be between 0 and 15 (inclusive)");
+        vsapi->mapSetError(out, "DePan: mirror must be between 0 and 15 (inclusive)");
         return;
     }
 
     if (d.blur < 0) {
-        vsapi->setError(out, "DePan: blur must be greater than or equal to 0");
+        vsapi->mapSetError(out, "DePan: blur must be greater than or equal to 0");
         return;
     }
 
-    d.node = vsapi->propGetNode(in, "clip", 0, nullptr);
-    d.data = vsapi->propGetNode(in, "data", 0, nullptr);
+    d.node = vsapi->mapGetNode(in, "clip", 0, nullptr);
+    d.data = vsapi->mapGetNode(in, "data", 0, nullptr);
     d.vi = vsapi->getVideoInfo(d.node);
 
-    if (!isConstantFormat(d.vi) || d.vi->format->sampleType != stInteger || d.vi->format->bitsPerSample > 16) {
-        vsapi->setError(out, "DePan: only constant format 8-16 bits integer input supported");
+    if (!vsh::isConstantVideoFormat(d.vi) || d.vi->format.sampleType != stInteger || d.vi->format.bitsPerSample > 16) {
+        vsapi->mapSetError(out, "DePan: only constant format 8-16 bits integer input supported");
         vsapi->freeNode(d.node);
         vsapi->freeNode(d.data);
         return;
     }
 
-    if (d.vi->format->colorFamily == cmRGB) {
-        vsapi->setError(out, "DePan: RGB color family is not supported");
+    if (d.vi->format.colorFamily == cfRGB) {
+        vsapi->mapSetError(out, "DePan: RGB color family is not supported");
         vsapi->freeNode(d.node);
         vsapi->freeNode(d.data);
         return;
     }
 
     if (vsapi->getVideoInfo(d.data)->numFrames != d.vi->numFrames) {
-        vsapi->setError(out, "DePan: data clip's number of frames doesn't match");
+        vsapi->mapSetError(out, "DePan: data clip's number of frames doesn't match");
         vsapi->freeNode(d.node);
         vsapi->freeNode(d.data);
         return;
@@ -1336,29 +1329,29 @@ static void VS_CC depanCreate(const VSMap *in, VSMap *out, void *userData, VSCor
         d.intOffset = static_cast<int>(std::floor(d.offset)); // = -1 for both -0.5 and -1
 
     if (d.intOffset == 0) { // NULL transform, return source
-        vsapi->propSetNode(out, "clip", d.node, paReplace);
+        vsapi->mapSetNode(out, "clip", d.node, maReplace);
         vsapi->freeNode(d.node);
         vsapi->freeNode(d.data);
         return;
     }
 
-    const int m = vsapi->propNumElements(in, "planes");
+    const int m = vsapi->mapNumElements(in, "planes");
 
     for (int i = 0; i < 3; i++)
         d.process[i] = m <= 0;
 
     for (int i = 0; i < m; i++) {
-        const int n = int64ToIntS(vsapi->propGetInt(in, "planes", i, nullptr));
+        const int n = static_cast<int>(vsapi->mapGetInt(in, "planes", i, nullptr));
 
-        if (n < 0 || n >= d.vi->format->numPlanes) {
-            vsapi->setError(out, "DePan: plane index out of range");
+        if (n < 0 || n >= d.vi->format.numPlanes) {
+            vsapi->mapSetError(out, "DePan: plane index out of range");
             vsapi->freeNode(d.node);
             vsapi->freeNode(d.data);
             return;
         }
 
         if (d.process[n]) {
-            vsapi->setError(out, "DePan: plane specified twice");
+            vsapi->mapSetError(out, "DePan: plane specified twice");
             vsapi->freeNode(d.node);
             vsapi->freeNode(d.data);
             return;
@@ -1367,7 +1360,7 @@ static void VS_CC depanCreate(const VSMap *in, VSMap *out, void *userData, VSCor
         d.process[n] = true;
     }
 
-    d.peak = (1 << d.vi->format->bitsPerSample) - 1;
+    d.peak = (1 << d.vi->format.bitsPerSample) - 1;
 
     d.xCenter = d.vi->width / 2.f;
     d.yCenter = d.vi->height / 2.f;
@@ -1378,20 +1371,21 @@ static void VS_CC depanCreate(const VSMap *in, VSMap *out, void *userData, VSCor
     d.mRight = !!(d.mirror & mirrorRight);
 
     d.border[0] = 0;
-    d.border[1] = d.border[2] = 1 << (d.vi->format->bitsPerSample - 1);
+    d.border[1] = d.border[2] = 1 << (d.vi->format.bitsPerSample - 1);
 
     DePanData * data = new DePanData(d);
 
-    vsapi->createFilter(in, out, "DePan", depanInit, depanGetFrame, depanFree, fmParallel, 0, data, core);
+    VSFilterDependency deps[] = {{d.node, rpGeneral}, {d.data, rpGeneral}};
+    vsapi->createVideoFilter(out, "DePan", d.vi, depanGetFrame, depanFree, fmParallel, deps, 2, data, core);
 }
 
 //////////////////////////////////////////
 // Init
 
-VS_EXTERNAL_API(void) VapourSynthPluginInit(VSConfigPlugin configFunc, VSRegisterFunction registerFunc, VSPlugin *plugin) {
-    configFunc("com.holywu.depan", "depan", "Tools for estimation and compensation of global motion (pan)", VAPOURSYNTH_API_VERSION, 1, plugin);
-    registerFunc("DePanEstimate",
-                 "clip:clip;"
+VS_EXTERNAL_API(void) VapourSynthPluginInit2(VSPlugin *plugin, const VSPLUGINAPI *vspapi) {
+    vspapi->configPlugin("com.holywu.depan", "depan", "Tools for estimation and compensation of global motion (pan)", VS_MAKE_VERSION(1, 0), VAPOURSYNTH_API_VERSION, 0, plugin);
+    vspapi->registerFunction("DePanEstimate",
+                 "clip:vnode;"
                  "range:int:opt;"
                  "trust:float:opt;"
                  "winx:int:opt;"
@@ -1403,15 +1397,17 @@ VS_EXTERNAL_API(void) VapourSynthPluginInit(VSConfigPlugin configFunc, VSRegiste
                  "zoommax:float:opt;"
                  "stab:float:opt;"
                  "pixaspect:float:opt;",
+                 "clip:vnode;",
                  estimateCreate, nullptr, plugin);
-    registerFunc("DePan",
-                 "clip:clip;"
-                 "data:clip;"
+    vspapi->registerFunction("DePan",
+                 "clip:vnode;"
+                 "data:vnode;"
                  "offset:float:opt;"
                  "pixaspect:float:opt;"
                  "matchfields:int:opt;"
                  "mirror:int:opt;"
                  "blur:int:opt;"
                  "planes:int[]:opt;",
+                 "clip:vnode;",
                  depanCreate, nullptr, plugin);
 }
